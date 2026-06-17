@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VitaGen — Gestão de Agenda</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #F4F7F4; }
+    input:focus, select:focus { outline: 2px solid #2D7A4F; outline-offset: 1px; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-thumb { background: #ccc; border-radius: 3px; }
+    .gcal-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 6px; border: 1px solid #4285F422;
+      background: #4285F411; color: #4285F4; font-size: 11px; font-weight: 600;
+      cursor: pointer; text-decoration: none; white-space: nowrap;
+      font-family: inherit; transition: background .15s;
+    }
+    .gcal-btn:hover { background: #4285F422; }
+    .gcal-all-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 14px; border-radius: 8px; border: none;
+      background: #4285F4; color: #fff; font-size: 13px; font-weight: 600;
+      cursor: pointer; font-family: inherit;
+    }
+    .gcal-all-btn:hover { background: #3367D6; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState } = React;
+
+// ── helpers ──────────────────────────────────────────────────
+function addDays(date, days) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d;
+}
+function fmt(date) {
+  return date.toLocaleDateString("pt-BR");
+}
+function fmtISO(date) {
+  // YYYYMMDD para Google Calendar
+  const y = date.getFullYear();
+  const m = String(date.getMonth()+1).padStart(2,"0");
+  const d = String(date.getDate()).padStart(2,"0");
+  return `${y}${m}${d}`;
+}
+
+// Gera URL do Google Calendar para criar um evento de dia inteiro
+function gcalURL(ev) {
+  const start = fmtISO(ev.date);
+  const end   = fmtISO(addDays(ev.date, 1));
+  const title = encodeURIComponent(`[${ev.responsible}] ${ev.label} — ${ev.client}`);
+  const desc  = encodeURIComponent(
+    `Cliente: ${ev.client}\nFazenda: ${ev.farm}\nResponsável: ${ev.responsible}\nProtocolo: ${ev.protocol}\nEtapa: D${ev.day}`
+  );
+  return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${start}/${end}&details=${desc}&sf=true&output=xml`;
+}
+
+// ICS para exportar todos de uma vez
+function buildICS(events) {
+  const lines = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//VitaGen//PT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
+  events.forEach(ev => {
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:${Date.now()}-${Math.random()}@vitagen`,
+      `DTSTART;VALUE=DATE:${fmtISO(ev.date)}`,
+      `DTEND;VALUE=DATE:${fmtISO(addDays(ev.date,1))}`,
+      `SUMMARY:[${ev.responsible}] ${ev.label} — ${ev.client}`,
+      `DESCRIPTION:Cliente: ${ev.client}\\nFazenda: ${ev.farm}\\nResponsável: ${ev.responsible}\\nProtocolo: ${ev.protocol}`,
+      "END:VEVENT"
+    );
+  });
+  lines.push("END:VCALENDAR");
+  return lines.join("\r\n");
+}
+function downloadICS(events, filename) {
+  const blob = new Blob([buildICS(events)], { type:"text/calendar;charset=utf-8" });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// Abre todos os eventos do protocolo no Google Calendar (um por um em abas)
+function openAllInGCal(events) {
+  events.forEach((ev, i) => {
+    setTimeout(() => window.open(gcalURL(ev), "_blank"), i * 400);
+  });
+}
+
+// ── default protocols ─────────────────────────────────────────
+const DEFAULT_PROTOCOLS = [
+  {
+    id: 1, name: "OPU D8 + Transferência",
+    steps: [
+      { day:0,  label:"Início Protocolo Receptoras", responsible:"Gustavo", color:"#2D7A4F" },
+      { day:8,  label:"OPU / Aspiração",             responsible:"Arthur",  color:"#1565C0" },
+      { day:17, label:"Transferência de Embriões",   responsible:"Gustavo", color:"#6A1B9A" },
+      { day:47, label:"Diagnóstico de Gestação",     responsible:"Gustavo", color:"#BF360C" },
+    ],
+  },
+  {
+    id: 2, name: "OPU D9 + Transferência",
+    steps: [
+      { day:0,  label:"Início Protocolo Receptoras", responsible:"Gustavo", color:"#2D7A4F" },
+      { day:9,  label:"OPU / Aspiração",             responsible:"Arthur",  color:"#1565C0" },
+      { day:17, label:"Transferência de Embriões",   responsible:"Gustavo", color:"#6A1B9A" },
+      { day:47, label:"Diagnóstico de Gestação",     responsible:"Gustavo", color:"#BF360C" },
+    ],
+  },
+];
+
+const RESPONSIBLES = ["Gustavo","Arthur","Outro"];
+const RESP_COLORS  = { Gustavo:"#2D7A4F", Arthur:"#1565C0", Outro:"#78350F" };
+
+// ── UI primitives ─────────────────────────────────────────────
+const inp = { padding:"8px 12px", border:"1.5px solid #ddd", borderRadius:8, fontSize:14, background:"#fafafa", fontFamily:"inherit", width:"100%" };
+
+const LabeledInput = ({ label, ...props }) => (
+  <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+    {label && <label style={{ fontSize:12, fontWeight:600, color:"#555", textTransform:"uppercase", letterSpacing:".04em" }}>{label}</label>}
+    <input {...props} style={{ ...inp, ...props.style }} />
+  </div>
+);
+const LabeledSelect = ({ label, children, ...props }) => (
+  <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+    {label && <label style={{ fontSize:12, fontWeight:600, color:"#555", textTransform:"uppercase", letterSpacing:".04em" }}>{label}</label>}
+    <select {...props} style={{ ...inp, ...props.style }}>{children}</select>
+  </div>
+);
+
+const variantStyles = {
+  primary:   { background:"#1A4D2E", color:"#fff", border:"none" },
+  secondary: { background:"#E8F5E9", color:"#1A4D2E", border:"none" },
+  danger:    { background:"#FFEBEE", color:"#C62828", border:"none" },
+  ghost:     { background:"transparent", color:"#555", border:"1.5px solid #ddd" },
+};
+const Btn = ({ children, onClick, variant="primary", small, style, disabled }) => (
+  <button onClick={onClick} disabled={disabled} style={{
+    padding: small ? "6px 14px" : "10px 20px", borderRadius:8,
+    cursor: disabled ? "not-allowed" : "pointer",
+    fontWeight:600, fontSize: small ? 13 : 14,
+    fontFamily:"inherit", opacity: disabled ? .5 : 1,
+    ...variantStyles[variant], ...style,
+  }}>{children}</button>
+);
+
+const Badge = ({ children, color }) => (
+  <span style={{
+    background:color+"22", color, border:`1px solid ${color}55`,
+    borderRadius:20, padding:"2px 10px", fontSize:12, fontWeight:600, whiteSpace:"nowrap",
+  }}>{children}</span>
+);
+
+const card = {
+  background:"#fff", borderRadius:12, padding:"20px 24px",
+  boxShadow:"0 1px 4px rgba(0,0,0,.08)", border:"1px solid #eee",
+};
+
+// ── Linha de evento com botão GCal ────────────────────────────
+const EventRow = ({ ev, showGCal = false }) => (
+  <div style={{ display:"flex", alignItems:"center", gap:10, padding:"8px 12px", background:ev.color+"11", borderRadius:8, borderLeft:`3px solid ${ev.color}` }}>
+    <span style={{ fontSize:12, fontWeight:700, color:ev.color, minWidth:32 }}>D{ev.day}</span>
+    <span style={{ fontSize:13, color:"#333", flex:1 }}>{ev.label}</span>
+    <Badge color={RESP_COLORS[ev.responsible]||"#555"}>{ev.responsible}</Badge>
+    <span style={{ fontSize:13, fontWeight:600, color:"#444", minWidth:88, textAlign:"right" }}>{fmt(ev.date)}</span>
+    {showGCal && (
+      <a href={gcalURL(ev)} target="_blank" rel="noreferrer" className="gcal-btn" title="Adicionar ao Google Calendar">
+        📅 GCal
+      </a>
+    )}
+  </div>
+);
+
+// ══════════════════════════════════════════════════════════════
+// APP
+// ══════════════════════════════════════════════════════════════
+function App() {
+  const [tab, setTab]             = useState("agenda");
+  const [protocols, setProtocols] = useState(DEFAULT_PROTOCOLS);
+  const [schedules, setSchedules] = useState([]);
+  const [form, setForm]           = useState({ client:"", farm:"", protocolId:1, startDate:"" });
+  const [editProto, setEditProto] = useState(null);
+  const [toast, setToast]         = useState(null);
+
+  function showToast(msg) {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  }
+
+  // ── schedule ─────────────────────────────────────────────
+  function handleSchedule() {
+    if (!form.client || !form.startDate) return;
+    const proto = protocols.find(p => p.id === Number(form.protocolId));
+    if (!proto) return;
+    const base = new Date(form.startDate + "T12:00:00");
+    const events = [...proto.steps].sort((a,b)=>a.day-b.day).map(s => ({
+      client: form.client, farm: form.farm, protocol: proto.name,
+      label: s.label, responsible: s.responsible, color: s.color,
+      date: addDays(base, s.day), day: s.day,
+    }));
+    const newSched = { id: Date.now(), client: form.client, farm: form.farm, protocol: proto.name, events };
+    setSchedules(prev => [...prev, newSched]);
+    setForm(f => ({ ...f, client:"", farm:"", startDate:"" }));
+    setTab("scheduled");
+    showToast(`✅ Protocolo de ${form.client} agendado! Adicione ao Google Calendar abaixo.`);
+  }
+
+  // ── protocol editor ──────────────────────────────────────
+  const startEdit = p => setEditProto(JSON.parse(JSON.stringify(p)));
+  const startNew  = () => setEditProto({ id:Date.now(), name:"Novo Protocolo", steps:[{ day:0, label:"", responsible:"Gustavo", color:"#2D7A4F" }] });
+
+  function saveProto() {
+    setProtocols(prev => {
+      const idx = prev.findIndex(p => p.id === editProto.id);
+      if (idx >= 0) { const n=[...prev]; n[idx]=editProto; return n; }
+      return [...prev, editProto];
+    });
+    setEditProto(null);
+  }
+  const deleteProto = id => setProtocols(prev => prev.filter(p => p.id !== id));
+  const addStep = () => setEditProto(p => ({ ...p, steps:[...p.steps, { day:0, label:"", responsible:"Gustavo", color:"#2D7A4F" }] }));
+  const removeStep = i => setEditProto(p => ({ ...p, steps:p.steps.filter((_,idx)=>idx!==i) }));
+  function updateStep(i, field, value) {
+    setEditProto(p => {
+      const steps=[...p.steps];
+      steps[i]={ ...steps[i], [field]: field==="day" ? Number(value) : value };
+      if (field==="responsible") steps[i].color = RESP_COLORS[value]||"#555";
+      return { ...p, steps };
+    });
+  }
+
+  // ── upcoming ─────────────────────────────────────────────
+  const today = new Date(); today.setHours(0,0,0,0);
+  const allEvents = schedules
+    .flatMap(s => s.events)
+    .filter(e => e.date >= today)
+    .sort((a,b) => a.date - b.date)
+    .slice(0,40);
+
+  const tabBtn = t => ({
+    padding:"10px 18px", border:"none", cursor:"pointer",
+    fontFamily:"inherit", fontWeight:600, fontSize:14,
+    borderBottom: tab===t ? "3px solid #1A4D2E" : "3px solid transparent",
+    color: tab===t ? "#1A4D2E" : "#888", background:"none",
+  });
+
+  const selectedProto = protocols.find(p => p.id === Number(form.protocolId));
+
+  return (
+    <div style={{ fontFamily:"'Segoe UI',system-ui,sans-serif", background:"#F4F7F4", minHeight:"100vh" }}>
+
+      {/* TOAST */}
+      {toast && (
+        <div style={{ position:"fixed", top:16, left:"50%", transform:"translateX(-50%)", background:"#1A4D2E", color:"#fff", padding:"12px 24px", borderRadius:10, zIndex:9999, fontSize:14, fontWeight:600, boxShadow:"0 4px 16px rgba(0,0,0,.2)" }}>
+          {toast}
+        </div>
+      )}
+
+      {/* HEADER */}
+      <div style={{ background:"#1A4D2E", padding:"16px 28px", display:"flex", alignItems:"center", gap:14 }}>
+        <span style={{ fontSize:24 }}>🧬</span>
+        <div>
+          <div style={{ color:"#fff", fontWeight:800, fontSize:19 }}>VitaGen</div>
+          <div style={{ color:"#A5D6A7", fontSize:12 }}>Gestão de Agenda · Laboratório de Embriões Bovinos</div>
+        </div>
+      </div>
+
+      {/* TABS */}
+      <div style={{ background:"#fff", borderBottom:"1px solid #eee", paddingLeft:20, overflowX:"auto", whiteSpace:"nowrap" }}>
+        <button style={tabBtn("agenda")}    onClick={() => setTab("agenda")}>📅 Agendar</button>
+        <button style={tabBtn("scheduled")} onClick={() => setTab("scheduled")}>📋 Agendamentos ({schedules.length})</button>
+        <button style={tabBtn("upcoming")}  onClick={() => setTab("upcoming")}>🔔 Próximos Eventos</button>
+        <button style={tabBtn("protocols")} onClick={() => setTab("protocols")}>⚙️ Protocolos</button>
+      </div>
+
+      <div style={{ maxWidth:900, margin:"0 auto", padding:"24px 16px" }}>
+
+        {/* ── AGENDAR ── */}
+        {tab === "agenda" && (
+          <div style={card}>
+            <div style={{ fontWeight:700, fontSize:16, color:"#1A4D2E", marginBottom:18 }}>Novo Agendamento</div>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:14 }}>
+              <LabeledInput label="Cliente / Produtor" value={form.client}
+                placeholder="Ex: Diego Souza"
+                onChange={e => setForm({...form, client:e.target.value})} />
+              <LabeledInput label="Fazenda" value={form.farm}
+                placeholder="Ex: Fazenda São João"
+                onChange={e => setForm({...form, farm:e.target.value})} />
+              <LabeledSelect label="Protocolo" value={form.protocolId}
+                onChange={e => setForm({...form, protocolId:e.target.value})}>
+                {protocols.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </LabeledSelect>
+              <LabeledInput label="Data D0 — Início do Protocolo" type="date" value={form.startDate}
+                onChange={e => setForm({...form, startDate:e.target.value})} />
+            </div>
+
+            {/* PREVIEW */}
+            {form.startDate && selectedProto && (
+              <div style={{ marginTop:20 }}>
+                <div style={{ fontSize:12, fontWeight:600, color:"#888", textTransform:"uppercase", marginBottom:10 }}>
+                  Preview das datas
+                </div>
+                <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                  {[...selectedProto.steps].sort((a,b)=>a.day-b.day).map((s,i) => {
+                    const d = addDays(new Date(form.startDate+"T12:00:00"), s.day);
+                    return (
+                      <div key={i} style={{ display:"flex", alignItems:"center", gap:12, padding:"8px 14px", background:s.color+"11", borderRadius:8, borderLeft:`3px solid ${s.color}` }}>
+                        <span style={{ fontSize:12, fontWeight:700, color:s.color, minWidth:32 }}>D{s.day}</span>
+                        <span style={{ fontSize:13, color:"#333", flex:1 }}>{s.label}</span>
+                        <Badge color={RESP_COLORS[s.responsible]||"#555"}>{s.responsible}</Badge>
+                        <span style={{ fontSize:13, fontWeight:600, color:"#555", minWidth:88, textAlign:"right" }}>{fmt(d)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div style={{ marginTop:20 }}>
+              <Btn onClick={handleSchedule} disabled={!form.client || !form.startDate}>
+                ✅ Confirmar Agendamento
+              </Btn>
+            </div>
+          </div>
+        )}
+
+        {/* ── AGENDAMENTOS ── */}
+        {tab === "scheduled" && (
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            {schedules.length === 0 && (
+              <div style={{ ...card, textAlign:"center", color:"#bbb", padding:48 }}>
+                Nenhum agendamento ainda. Vá em <strong>Agendar</strong> para começar.
+              </div>
+            )}
+            {schedules.map(s => (
+              <div key={s.id} style={card}>
+                {/* cabeçalho do card */}
+                <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", marginBottom:14 }}>
+                  <div>
+                    <div style={{ fontWeight:700, fontSize:15, color:"#1A4D2E" }}>{s.client}</div>
+                    <div style={{ fontSize:13, color:"#888" }}>{s.farm ? s.farm+" · " : ""}{s.protocol}</div>
+                  </div>
+                  <div style={{ display:"flex", gap:8, flexShrink:0, flexWrap:"wrap", justifyContent:"flex-end" }}>
+                    {/* Botão abre TODOS no GCal */}
+                    <button className="gcal-all-btn" onClick={() => { openAllInGCal(s.events); showToast("Abrindo eventos no Google Calendar..."); }}>
+                      📅 Adicionar todos ao Google Calendar
+                    </button>
+                    <Btn small variant="danger" onClick={() => setSchedules(prev => prev.filter(x => x.id !== s.id))}>Remover</Btn>
+                  </div>
+                </div>
+
+                {/* aviso popup blocker */}
+                <div style={{ background:"#FFF8E1", border:"1px solid #FFE082", borderRadius:8, padding:"8px 12px", fontSize:12, color:"#795548", marginBottom:12 }}>
+                  💡 <strong>Dica:</strong> Ao clicar em "Adicionar todos ao Google Calendar", o navegador vai abrir uma aba para cada etapa do protocolo. Se as abas não abrirem, permita pop-ups para esta página.
+                </div>
+
+                {/* lista de eventos com botão individual */}
+                <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                  {s.events.map((ev,i) => <EventRow key={i} ev={ev} showGCal={true} />)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* ── PRÓXIMOS EVENTOS ── */}
+        {tab === "upcoming" && (
+          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+            {allEvents.length === 0 && (
+              <div style={{ ...card, textAlign:"center", color:"#bbb", padding:48 }}>
+                Nenhum evento futuro. Adicione agendamentos primeiro.
+              </div>
+            )}
+            {allEvents.map((ev,i) => {
+              const isToday = fmt(ev.date) === fmt(today);
+              return (
+                <div key={i} style={{ ...card, padding:"12px 18px", borderLeft:`4px solid ${ev.color}`, background: isToday ? "#FFFDE7" : "#fff" }}>
+                  <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+                    <div style={{ minWidth:88, textAlign:"center" }}>
+                      <div style={{ fontSize:13, fontWeight:700, color:ev.color }}>{fmt(ev.date)}</div>
+                      {isToday && <div style={{ fontSize:10, color:"#F57F17", fontWeight:800 }}>HOJE</div>}
+                    </div>
+                    <div style={{ flex:1 }}>
+                      <div style={{ fontWeight:600, fontSize:14, color:"#222" }}>{ev.label}</div>
+                      <div style={{ fontSize:12, color:"#777" }}>{ev.client}{ev.farm ? " · "+ev.farm : ""}</div>
+                    </div>
+                    <Badge color={RESP_COLORS[ev.responsible]||"#555"}>{ev.responsible}</Badge>
+                    <a href={gcalURL(ev)} target="_blank" rel="noreferrer" className="gcal-btn">📅 GCal</a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ── PROTOCOLOS ── */}
+        {tab === "protocols" && (
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            {!editProto && (
+              <>
+                <div style={{ display:"flex", justifyContent:"flex-end" }}>
+                  <Btn onClick={startNew}>+ Novo Protocolo</Btn>
+                </div>
+                {protocols.map(p => (
+                  <div key={p.id} style={card}>
+                    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:12 }}>
+                      <div style={{ fontWeight:700, fontSize:15, color:"#1A4D2E" }}>{p.name}</div>
+                      <div style={{ display:"flex", gap:8 }}>
+                        <Btn small variant="ghost" onClick={() => startEdit(p)}>✏️ Editar</Btn>
+                        <Btn small variant="danger" onClick={() => deleteProto(p.id)}>Excluir</Btn>
+                      </div>
+                    </div>
+                    <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+                      {[...p.steps].sort((a,b)=>a.day-b.day).map((s,i) => (
+                        <div key={i} style={{ background:s.color+"15", border:`1px solid ${s.color}44`, borderRadius:8, padding:"6px 12px", fontSize:12 }}>
+                          <span style={{ fontWeight:700, color:s.color }}>D{s.day}</span>
+                          <span style={{ color:"#444", marginLeft:6 }}>{s.label}</span>
+                          <span style={{ color:"#999", marginLeft:6 }}>· {s.responsible}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {editProto && (
+              <div style={card}>
+                <div style={{ fontWeight:700, fontSize:16, color:"#1A4D2E", marginBottom:16 }}>
+                  {protocols.find(p=>p.id===editProto.id) ? "Editar Protocolo" : "Novo Protocolo"}
+                </div>
+                <div style={{ marginBottom:16 }}>
+                  <LabeledInput label="Nome do Protocolo" value={editProto.name}
+                    onChange={e => setEditProto({...editProto, name:e.target.value})} />
+                </div>
+                <div style={{ fontSize:12, fontWeight:600, color:"#888", textTransform:"uppercase", marginBottom:8 }}>Etapas</div>
+                <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+                  {[...editProto.steps].sort((a,b)=>a.day-b.day).map((s,i) => (
+                    <div key={i} style={{ display:"grid", gridTemplateColumns:"70px 1fr 130px 36px", gap:8, alignItems:"end", background:"#F9F9F9", padding:10, borderRadius:8 }}>
+                      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                        <label style={{ fontSize:11, color:"#888", fontWeight:600 }}>DIA</label>
+                        <input type="number" value={s.day} onChange={e => updateStep(i,"day",e.target.value)} style={inp} />
+                      </div>
+                      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                        <label style={{ fontSize:11, color:"#888", fontWeight:600 }}>PROCEDIMENTO</label>
+                        <input value={s.label} placeholder="Ex: OPU / Aspiração" onChange={e => updateStep(i,"label",e.target.value)} style={inp} />
+                      </div>
+                      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                        <label style={{ fontSize:11, color:"#888", fontWeight:600 }}>RESPONSÁVEL</label>
+                        <select value={s.responsible} onChange={e => updateStep(i,"responsible",e.target.value)} style={inp}>
+                          {RESPONSIBLES.map(r => <option key={r}>{r}</option>)}
+                        </select>
+                      </div>
+                      <button onClick={() => removeStep(i)}
+                        style={{ background:"#FFEBEE", border:"none", borderRadius:6, cursor:"pointer", color:"#C62828", fontWeight:700, fontSize:18, padding:"6px 10px" }}>
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display:"flex", gap:10, marginTop:16, flexWrap:"wrap" }}>
+                  <Btn variant="ghost" small onClick={addStep}>+ Adicionar Etapa</Btn>
+                  <Btn onClick={saveProto}>💾 Salvar Protocolo</Btn>
+                  <Btn variant="ghost" onClick={() => setEditProto(null)}>Cancelar</Btn>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div style={{ textAlign:"center", padding:"28px 0 16px", color:"#bbb", fontSize:12 }}>
+        🧬 VitaGen · Laboratório de Embriões Bovinos
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
